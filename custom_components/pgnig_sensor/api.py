@@ -20,12 +20,13 @@ class CannotConnect(Exception):
     pass
 
 class PGNiGApi:
-    def __init__(self, hass, username, password, authtoken=None, device_id=None, automatic_token=None):
+    def __init__(self, hass, username, password, authtoken=None, device_id=None, automatic_token=None, on_token_update=None):
         self.hass = hass
         self.username = username
         self.password = password
         self.authtoken = authtoken
         self.automatic_token = automatic_token
+        self._on_token_update = on_token_update
         
         self.code_verifier = None
         self.sms_action_url = None
@@ -43,9 +44,9 @@ class PGNiGApi:
         if not self.automatic_token:
             return False
             
-        _LOGGER.debug("Attempting to refresh session using AutomaticToken")
+        _LOGGER.debug("Próba odświeżenia sesji przy użyciu AutomaticToken")
         session = async_get_clientsession(self.hass)
-        url = "https://mbok.myorlen.pl/auth/login-automatic-token?api-version=3.0"
+        url = "https://mbok.myorlen.pl/auth/login-automatic-token-v2?api-version=3.0"
         payload = {
             "AutomaticToken": self.automatic_token,
             "DeviceId": self.device_id
@@ -56,22 +57,83 @@ class PGNiGApi:
             "Content-Type": "application/json"
         }
         try:
-            async with session.post(url, json=payload, headers=headers) as r:
+            async with session.post(url, json=payload, headers=headers, allow_redirects=False) as r:
                 if r.status == 200:
-                    data = await r.json()
-                    self.authtoken = data.get("Token")
-                    
+                    try:
+                        data = await r.json()
+                    except (aiohttp.ContentTypeError, ValueError) as e:
+                        _LOGGER.error(
+                            "Nieprawidłowa odpowiedź JSON podczas odświeżania AutomaticToken (Content-Type: %s): %s",
+                            r.headers.get("Content-Type"),
+                            e,
+                        )
+                        return False
+
+                    if not isinstance(data, dict):
+                        _LOGGER.error("Nieoczekiwany format odpowiedzi podczas odświeżania AutomaticToken")
+                        return False
+
+                    code = data.get("Code")
+                    if code not in (None, 0):
+                        _LOGGER.error(
+                            "Błąd API podczas odświeżania AutomaticToken (Code=%s): %s",
+                            code,
+                            data.get("Message"),
+                        )
+                        return False
+
+                    new_token = data.get("Token")
+                    if not new_token:
+                        _LOGGER.error(
+                            "Brak pola Token w odpowiedzi odświeżania AutomaticToken (pola: %s)",
+                            sorted(data.keys()),
+                        )
+                        return False
+
+                    self.authtoken = new_token
+
                     new_automatic = data.get("AutomaticLoginToken")
                     if new_automatic:
                         self.automatic_token = new_automatic
-                        
-                    _LOGGER.debug("Successfully refreshed session via AutomaticToken")
+
+                    if self._on_token_update:
+                        try:
+                            self._on_token_update(self.authtoken, self.automatic_token)
+                        except Exception as e:
+                            _LOGGER.error("Nie udało się zapisać odświeżonych tokenów: %s", e)
+
+                    _LOGGER.debug("Pomyślnie odświeżono sesję przez AutomaticToken")
                     return True
-                else:
-                    _LOGGER.error("Failed to refresh via AutomaticToken: %s", await r.text())
+
+                if r.status == 429 or r.status >= 500:
+                    _LOGGER.error(
+                        "Tymczasowy błąd serwera podczas odświeżania AutomaticToken: HTTP %s",
+                        r.status,
+                    )
+                    raise APIError(f"Błąd serwera podczas odświeżania tokenu: HTTP {r.status}")
+
+                if r.status in (301, 302, 303, 307, 308):
+                    _LOGGER.error(
+                        "Nieoczekiwane przekierowanie podczas odświeżania AutomaticToken: HTTP %s -> %s",
+                        r.status,
+                        r.headers.get("Location"),
+                    )
                     return False
+
+                body = await r.text()
+                _LOGGER.error(
+                    "Nie udało się odświeżyć sesji przez AutomaticToken (HTTP %s): %s",
+                    r.status,
+                    body[:300],
+                )
+                return False
+        except (APIError, CannotConnect):
+            raise
+        except (aiohttp.ClientError, asyncio.TimeoutError) as e:
+            _LOGGER.error("Błąd połączenia podczas odświeżania AutomaticToken: %s", e)
+            raise CannotConnect(str(e)) from e
         except Exception as e:
-            _LOGGER.error("Exception during AutomaticToken refresh: %s", e)
+            _LOGGER.error("Nieoczekiwany wyjątek podczas odświeżania AutomaticToken: %s", e)
             return False
 
     def _generate_pkce(self):

@@ -6,7 +6,7 @@ from homeassistant.exceptions import ConfigEntryAuthFailed
 from homeassistant.helpers.update_coordinator import UpdateFailed
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
-from custom_components.pgnig_sensor.api import APIError, AuthFailed
+from custom_components.pgnig_sensor.api import APIError, AuthFailed, CannotConnect
 from custom_components.pgnig_sensor.const import DOMAIN
 from custom_components.pgnig_sensor.coordinator import PGNiGDataUpdateCoordinator
 from tests.conftest import make_invoice
@@ -60,3 +60,17 @@ async def test_fetch_merges_and_sorts_invoices(coordinator):
     data = await coordinator._async_update_data()
     assert [inv["Number"] for inv in data["invoices"]] == ["B", "C", "A"]
     assert data["balance"] == 12.5
+
+
+async def test_transient_refresh_error_is_update_failed_not_reauth(coordinator):
+    coordinator.api.get_balance.side_effect = CannotConnect("timeout")
+    with pytest.raises(UpdateFailed):
+        await coordinator._async_update_data()
+    coordinator.api.login_step1.assert_not_called()
+
+
+async def test_token_update_persists_to_config_entry(coordinator):
+    coordinator._handle_token_update("NEW_TOKEN", "ROTATED_AUTO")
+    assert coordinator.entry.data["authtoken"] == "NEW_TOKEN"
+    assert coordinator.entry.data["automatic_token"] == "ROTATED_AUTO"
+    assert coordinator.entry.data["device_id"] == "d"

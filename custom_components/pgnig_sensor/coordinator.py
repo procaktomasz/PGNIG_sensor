@@ -32,8 +32,19 @@ class PGNiGDataUpdateCoordinator(DataUpdateCoordinator):
             entry.data.get(CONF_PASSWORD),
             authtoken=entry.data.get(CONF_AUTHTOKEN),
             device_id=entry.data.get(CONF_DEVICE_ID),
-            automatic_token=entry.data.get(CONF_AUTOMATIC_TOKEN)
+            automatic_token=entry.data.get(CONF_AUTOMATIC_TOKEN),
+            on_token_update=self._handle_token_update,
         )
+
+    def _handle_token_update(self, authtoken: str, automatic_token: str | None) -> None:
+        """Zapisuje odświeżone tokeny sesji w konfiguracji integracji."""
+        new_data = {**self.entry.data, CONF_AUTHTOKEN: authtoken}
+        if automatic_token:
+            new_data[CONF_AUTOMATIC_TOKEN] = automatic_token
+
+        if new_data != self.entry.data:
+            self.hass.config_entries.async_update_entry(self.entry, data=new_data)
+            _LOGGER.debug("Zapisano odświeżone tokeny PGNiG w konfiguracji integracji")
 
     async def _fetch_all_data(self):
         """Pobiera wszystkie dane ze wszystkich końcówek API."""
